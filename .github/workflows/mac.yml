@@ -1,0 +1,57 @@
+# The Mac build, for the PUBLIC download repos (rocklungs/gizlo-player and
+# rocklungs/gizlo-studio): GitHub's Macs are free there, and not on private
+# repos. It fetches the code from the private "-source" repo with a read-only
+# key (the MAC_SOURCE_TOKEN secret), builds the .dmg and keeps it for a day so
+# release-gizlo.ps1 can download it. Nothing of the code is kept or shown: the
+# build's output goes to a file that's never uploaded, and only the error
+# headlines are printed (Rust's own messages show lines of the code).
+# setup-mac-builds.ps1 puts this in each repo as .github/workflows/mac.yml.
+name: Mac build
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Which commit of the source to build
+        required: false
+        default: main
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    # (the first build has nothing saved and compiles everything twice, for
+    # Apple-chip and Intel Macs: well over an hour. Later ones reuse it.)
+    timeout-minutes: 240
+    steps:
+      - name: Get the code (private repo)
+        uses: actions/checkout@v4
+        with:
+          # rocklungs/gizlo-player -> rocklungs/gizlo-player-source
+          repository: ${{ github.repository }}-source
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.MAC_SOURCE_TOKEN }}
+          # (the key isn't left in the checkout)
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      # (saves the compiled libraries Gizlo uses, not Gizlo's own code)
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build
+        run: |
+          log="$RUNNER_TEMP/build.log"
+          if bash macos/make-mac-app.sh > "$log" 2>&1; then
+            grep '^Done:' "$log" || true
+          else
+            echo "The build failed. Error headlines (no code):"
+            grep -E '^(error|Error|ERROR)|^ *--> |hdiutil|codesign|lipo' "$log" | grep -v '^ *[0-9]* *|' | head -60 || true
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-dmg
+          path: dist/mac/*.dmg
+          # (the release script downloads it straight away)
+          retention-days: 1
